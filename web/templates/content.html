@@ -1,47 +1,47 @@
 {{define "content"}}
-{{if or (eq .Title "Корзина") (eq .Title "Избранное")}}
+{{if or (eq .PageType "cart") (eq .PageType "favorites")}}
 <section class="page-intro page-intro--compact">
-    <p class="eyebrow">ODORIS · YOUR SELECTION</p>
+    <p class="eyebrow">{{index .Settings "page.collection.eyebrow"}}</p>
     <h1>{{.Title}}</h1>
     <p>{{.Description}}</p>
 </section>
 <section class="listing-section collection-section" data-collection-page="{{.Collection}}">
     {{if .Message}}<p class="order-message" role="status">{{.Message}}</p>{{end}}
-    {{if eq .Collection "cart"}}<div class="collection-summary"><span>Ваш выбор</span><strong data-cart-total>0 ₽</strong><small data-collection-count>0 ароматов</small></div>{{end}}
+    {{if eq .Collection "cart"}}<div class="collection-summary"><span>{{index .Settings "page.collection.summary"}}</span><strong data-cart-total>0 {{index .Settings "site.currency.symbol"}}</strong><small data-collection-count>0 {{index .Settings "js.collection.item.many"}}</small></div>{{end}}
     {{template "product-cards" .}}
-    <div class="collection-empty" data-collection-empty hidden><span>✧</span><h2>Пока здесь тихо</h2><p>{{if eq .Collection "cart"}}Добавьте в корзину аромат, который вам понравился.{{else}}Отмечайте сердечком композиции, к которым хотите вернуться.{{end}}</p><a class="hero__button" href="/catalog">Перейти в каталог</a></div>
+    <div class="collection-empty" data-collection-empty hidden><span>✧</span><h2>{{index .Settings "page.collection.empty.title"}}</h2><p>{{if eq .Collection "cart"}}{{index .Settings "page.collection.empty.cart"}}{{else}}{{index .Settings "page.collection.empty.favorites"}}{{end}}</p><a class="hero__button" href="/catalog">{{index .Settings "page.content.catalog_button"}}</a></div>
     {{if eq .Collection "cart"}}
     <form class="checkout-form" id="checkout-form" action="/checkout" method="post" hidden>
-        <div class="checkout-form__heading"><p class="eyebrow">CHECKOUT</p><h2>Оформление заказа</h2><p>Оставьте контактные данные, и мы свяжемся с вами для подтверждения заказа.</p></div>
+        <div class="checkout-form__heading"><p class="eyebrow">{{index .Settings "page.cart.checkout.eyebrow"}}</p><h2>{{index .Settings "page.cart.checkout.title"}}</h2><p>{{index .Settings "page.cart.checkout.description"}}</p></div>
         <input type="hidden" name="products" id="checkout-products" value="">
         <div class="checkout-form__grid">
-            <label>Имя<input name="name" type="text" autocomplete="name" placeholder="Ваше имя" maxlength="120" required></label>
-            <label>Телефон<input name="phone" type="tel" autocomplete="tel" placeholder="+7 900 000-00-00" maxlength="40" required></label>
-            <label>E-mail<input name="email" type="email" autocomplete="email" placeholder="name@example.com" required></label>
-            <label>Способ доставки<select name="delivery" required><option value="" selected disabled>Выберите способ</option><option value="courier">Курьером до двери</option><option value="pickup">В пункт выдачи</option></select></label>
-            <label class="checkout-address">Адрес доставки<input name="address" type="text" autocomplete="street-address" placeholder="Город, улица, дом, квартира или пункт выдачи" maxlength="500" required></label>
+            <label>{{index .Settings "page.cart.checkout.name"}}<input name="name" type="text" autocomplete="name" placeholder="{{index .Settings "page.cart.checkout.name_placeholder"}}" maxlength="120" required></label>
+            <label>{{index .Settings "page.cart.checkout.phone"}}<input name="phone" type="tel" autocomplete="tel" placeholder="{{index .Settings "page.cart.checkout.phone_placeholder"}}" maxlength="40" required></label>
+            <label>{{index .Settings "page.cart.checkout.email"}}<input name="email" type="email" autocomplete="email" placeholder="{{index .Settings "page.cart.checkout.email_placeholder"}}" required></label>
+            <label>{{index .Settings "page.cart.checkout.delivery"}}<select name="delivery" required><option value="" selected disabled>{{index .Settings "page.cart.checkout.delivery_placeholder"}}</option><option value="courier">{{index .Settings "page.cart.checkout.courier"}}</option><option value="pickup">{{index .Settings "page.cart.checkout.pickup"}}</option></select></label>
+            <label class="checkout-address">{{index .Settings "page.cart.checkout.address"}}<input name="address" type="text" autocomplete="street-address" placeholder="{{index .Settings "page.cart.checkout.address_placeholder"}}" maxlength="500" required></label>
         </div>
-        <div class="checkout-form__bottom"><p>Бесплатная доставка при заказе от 5 000 ₽. Оплата при получении; детали доставки уточним при подтверждении.</p><button type="submit" class="hero__button">Подтвердить заказ <span>↗</span></button></div>
+        <div class="checkout-form__bottom"><p>{{index .Settings "page.cart.checkout.note"}}</p><button type="submit" class="hero__button">{{index .Settings "page.cart.checkout.submit"}} <span>↗</span></button></div>
     </form>
     {{end}}
 </section>
-{{else if eq .Title "Личный кабинет"}}
+{{else if eq .PageType "profile"}}
 <section class="page-intro page-intro--compact">
-    <p class="eyebrow">ODORIS · PERSONAL SPACE</p><h1>Ваш <em>профиль</em></h1><p>{{.Description}}</p>
+    <p class="eyebrow">{{index .Settings "page.profile.eyebrow"}}</p><h1>{{index .Settings "page.profile.title_first"}} <em>{{index .Settings "page.profile.title_second"}}</em></h1><p>{{.Description}}</p>
 </section>
 <section class="profile-section">
     <form class="profile-form" id="profile-form">
-        <p class="eyebrow">YOUR DETAILS</p><h2>Контактные данные</h2>
-        <label for="profile-name">Как к вам обращаться</label><input id="profile-name" name="name" type="text" value="{{.ProfileName}}" placeholder="Ваше имя" autocomplete="name" required>
-        <label for="profile-email">Электронная почта</label><input id="profile-email" name="email" type="email" value="{{.ProfileEmail}}" placeholder="name@example.com" autocomplete="email" required>
-        <button type="submit" class="hero__button">Сохранить данные <span>↗</span></button><p class="profile-status" id="profile-status" role="status"></p>
+        <p class="eyebrow">{{index .Settings "page.profile.form.eyebrow"}}</p><h2>{{index .Settings "page.profile.form.title"}}</h2>
+        <label for="profile-name">{{index .Settings "page.profile.form.name"}}</label><input id="profile-name" name="name" type="text" value="{{.ProfileName}}" placeholder="{{index .Settings "page.profile.form.name_placeholder"}}" autocomplete="name" required>
+        <label for="profile-email">{{index .Settings "page.profile.form.email"}}</label><input id="profile-email" name="email" type="email" value="{{.ProfileEmail}}" placeholder="{{index .Settings "page.profile.form.email_placeholder"}}" autocomplete="email" required>
+        <button type="submit" class="hero__button">{{index .Settings "page.profile.form.submit"}} <span>↗</span></button><p class="profile-status" id="profile-status" role="status"></p>
     </form>
-    <div class="profile-aside"><span>O</span><h3>Личное пространство</h3><p>Контактные данные сохраняются в базе данных сайта в рамках анонимной сессии браузера.</p></div>
+    <div class="profile-aside"><span>O</span><h3>{{index .Settings "page.profile.aside.title"}}</h3><p>{{index .Settings "page.profile.aside.text"}}</p></div>
 </section>
 {{else}}
 <section class="page-intro page-intro--content">
-    <p class="eyebrow">ODORIS · {{.Title}}</p>
-    <h1>{{if eq .Title "О нас"}}Пространство <em>аромата</em>{{else}}{{.Title}}{{end}}</h1>
+    {{if eq .PageType "about"}}<p class="eyebrow">{{index .Settings "page.about.eyebrow"}}</p>{{else}}<p class="eyebrow">{{index .Settings "page.delivery.eyebrow"}}</p>{{end}}
+    <h1>{{if eq .PageType "about"}}{{index .Settings "page.content.about.heading_first"}} <em>{{index .Settings "page.content.about.heading_second"}}</em>{{else}}{{.Title}}{{end}}</h1>
     <p class="content-description">{{.Description}}</p>
     {{if .PagePoints}}
     <div class="content-points">
@@ -50,7 +50,7 @@
         {{end}}
     </div>
     {{end}}
-    <a class="hero__button" href="/catalog">Перейти в каталог <span>↗</span></a>
+    <a class="hero__button" href="/catalog">{{index .Settings "page.content.catalog_button"}} <span>↗</span></a>
 </section>
 {{end}}
 {{end}}

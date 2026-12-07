@@ -7,6 +7,7 @@
     const LEGACY_FAVORITES_KEY = 'odoris-favorites-v1';
     const LEGACY_PROFILE_KEY = 'odoris-profile-v1';
 
+    const copy = document.body.dataset;
     let state = { cart: [], favorites: [], profile: { name: '', email: '' } };
     let toastTimeout;
 
@@ -38,14 +39,14 @@
             credentials: 'same-origin',
             body: JSON.stringify(state)
         });
-        if (!response.ok) throw new Error('Не удалось сохранить данные в базе данных.');
+        if (!response.ok) throw new Error(copy.toastErrorSave);
         state = await response.json();
         return state;
     };
 
     const loadState = async () => {
         const response = await fetch('/api/state', { credentials: 'same-origin', cache: 'no-store' });
-        if (!response.ok) throw new Error('Не удалось загрузить данные пользователя.');
+        if (!response.ok) throw new Error(copy.toastErrorLoad);
         state = await response.json();
         const oldCart = readLegacyList(LEGACY_CART_KEY);
         const oldFavorites = readLegacyList(LEGACY_FAVORITES_KEY);
@@ -73,7 +74,7 @@
         if (!toggle || !menu) return;
         document.body.classList.toggle('menu-open', isOpen);
         toggle.setAttribute('aria-expanded', String(isOpen));
-        toggle.setAttribute('aria-label', isOpen ? 'Закрыть меню' : 'Открыть меню');
+        toggle.setAttribute('aria-label', isOpen ? copy.menuCloseLabel : copy.menuOpenLabel);
         menu.setAttribute('aria-hidden', String(!isOpen));
         menu.inert = !isOpen;
         if (isOpen) menu.querySelector('.menu-close')?.focus();
@@ -104,11 +105,11 @@
                 favoriteButton.setAttribute('aria-pressed', String(isFavorite));
                 favoriteButton.classList.toggle('is-active', isFavorite);
                 favoriteButton.textContent = isFavorite ? '♥' : '♡';
-                favoriteButton.setAttribute('aria-label', `${isFavorite ? 'Убрать' : 'Добавить'} ${id} ${isFavorite ? 'из избранного' : 'в избранное'}`);
+                favoriteButton.setAttribute('aria-label', `${isFavorite ? copy.productFavoriteRemove : copy.productFavoriteAdd}: ${id}`);
             }
             if (cartButton) {
                 cartButton.classList.toggle('is-added', inCart);
-                cartButton.innerHTML = inCart ? 'В корзине <span>✓</span>' : 'В корзину <span>+</span>';
+                if (cartButton.firstChild) cartButton.firstChild.textContent = `${inCart ? copy.productCartAdded : copy.productCartAdd} `;
             }
         });
     };
@@ -124,21 +125,24 @@
             card.hidden = !visible;
             const cartButton = card.querySelector('[data-add-cart]');
             if (type === 'cart' && cartButton) {
-                cartButton.innerHTML = 'Убрать <span>×</span>';
-                cartButton.setAttribute('aria-label', `Убрать ${card.querySelector('h3')?.textContent || 'аромат'} из корзины`);
+                if (cartButton.firstChild) cartButton.firstChild.textContent = `${copy.productCartRemove} `;
+                cartButton.setAttribute('aria-label', `${copy.productCartRemove}: ${card.querySelector('h3')?.textContent || ''}`);
             }
             if (type === 'favorites' && card.querySelector('[data-favorite]')) {
-                card.querySelector('[data-favorite]').setAttribute('aria-label', 'Убрать из избранного');
+                card.querySelector('[data-favorite]').setAttribute('aria-label', copy.collectionRemoveFavorite);
             }
         });
         const empty = root.querySelector('[data-collection-empty]');
         if (empty) empty.hidden = selected.length !== 0;
         const count = root.querySelector('[data-collection-count]');
-        if (count) count.textContent = `${selected.length} ${selected.length === 1 ? 'аромат' : selected.length > 1 && selected.length < 5 ? 'аромата' : 'ароматов'}`;
+        if (count) {
+            const noun = selected.length === 1 ? copy.collectionItemOne : selected.length > 1 && selected.length < 5 ? copy.collectionItemFew : copy.collectionItemMany;
+            count.textContent = `${selected.length} ${noun}`;
+        }
         const total = root.querySelector('[data-cart-total]');
         if (total) {
             const sum = cards.filter((card) => selected.includes(card.dataset.productId)).reduce((value, card) => value + Number(card.dataset.priceValue || 0), 0);
-            total.textContent = `${new Intl.NumberFormat('ru-RU').format(sum)} ₽`;
+            total.textContent = `${new Intl.NumberFormat('ru-RU').format(sum)} ${copy.currencySymbol}`;
         }
         const checkoutForm = root.querySelector('#checkout-form');
         const checkoutProducts = root.querySelector('#checkout-products');
@@ -156,7 +160,7 @@
             const id = card.dataset.productId;
             state.favorites = state.favorites.includes(id) ? state.favorites.filter((item) => item !== id) : [...state.favorites, id];
             refreshUI();
-            try { await persistState(); showToast(state.favorites.includes(id) ? 'Добавлено в избранное' : 'Удалено из избранного'); }
+            try { await persistState(); showToast(state.favorites.includes(id) ? copy.toastFavoriteAdd : copy.toastFavoriteRemove); }
             catch (error) { showToast(error.message); }
             return;
         }
@@ -168,10 +172,10 @@
             const collection = document.querySelector('[data-collection-page]')?.dataset.collectionPage;
             if (collection === 'cart' || state.cart.includes(id)) {
                 state.cart = state.cart.filter((item) => item !== id);
-                showToast('Аромат удалён из корзины');
+                showToast(copy.toastCartRemove);
             } else {
                 state.cart = [...state.cart, id];
-                showToast('Аромат добавлен в корзину');
+                showToast(copy.toastCartAdd);
             }
             refreshUI();
             try { await persistState(); }
@@ -189,7 +193,7 @@
             state.profile = { name: nameField.value.trim(), email: emailField.value.trim() };
             try {
                 await persistState();
-                status.textContent = 'Контактные данные сохранены в базе данных.';
+                status.textContent = copy.toastSaved;
             } catch (error) { status.textContent = error.message; }
         });
     }

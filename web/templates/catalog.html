@@ -1,4 +1,4 @@
 {{define "content"}}
-<section class="page-intro"><p class="eyebrow">ODORIS · THE COLLECTION</p><h1>Каталог <em>ароматов</em></h1><p>Подберите звучание, которое расскажет вашу историю.</p><span class="page-intro__count">{{len .Products}} КОМПОЗИЦИЙ · ОТКРОЙТЕ СВОЮ</span></section>
+<section class="page-intro"><p class="eyebrow">{{index .Settings "page.catalog.eyebrow"}}</p><h1>{{index .Settings "page.catalog.title_first"}} <em>{{index .Settings "page.catalog.title_second"}}</em></h1><p>{{index .Settings "page.catalog.description"}}</p><span class="page-intro__count">{{len .Products}} {{index .Settings "page.catalog.count_caption"}}</span></section>
 <section class="listing-section">{{template "product-cards" .}}</section>
 {{end}}

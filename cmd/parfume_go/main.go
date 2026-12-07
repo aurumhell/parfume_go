@@ -4,14 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
-	_ "embed"
-	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
-	"io"
 	"log"
 	"net/http"
 	"net/mail"
@@ -22,11 +19,8 @@ import (
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite"
+	_ "github.com/lib/pq"
 )
-
-//go:embed schema.sql
-var databaseSchema string
 
 type Product struct {
 	ID          string
@@ -85,6 +79,7 @@ type PageData struct {
 	Navigation   []NavigationItem
 	Reviews      []Review
 	PagePoints   []PagePoint
+	PageType     string
 	Settings     map[string]string
 	Query        string
 	Message      string
@@ -102,7 +97,7 @@ type Server struct {
 func main() {
 	server, err := newServer()
 	if err != nil {
-		log.Fatalf("не удалось подготовить сайт: %v", err)
+		log.Fatalf("не удалось запустить сайт: %v", err)
 	}
 	defer server.db.Close()
 
@@ -119,7 +114,7 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 	}
 	log.Printf("Odoris запущен: http://localhost%s", address)
-	log.Printf("SQLite: %s", server.databasePath())
+	log.Printf("Подключение к PostgreSQL установлено")
 	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("ошибка HTTP-сервера: %v", err)
 	}
@@ -130,48 +125,41 @@ func newServer() (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	databasePath := strings.TrimSpace(os.Getenv("DB_PATH"))
-	if databasePath == "" {
-		databasePath = filepath.Join(rootDir, "data", "odoris.db")
-	} else if !filepath.IsAbs(databasePath) {
-		databasePath = filepath.Join(rootDir, databasePath)
+	databaseURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	if databaseURL == "" {
+		return nil, errors.New("переменная DATABASE_URL обязательна: сначала создайте PostgreSQL и выполните `go run ./cmd/dbmigrate`; Go-приложение не создаёт базу или таблицы")
 	}
-	return newServerWithDB(rootDir, databasePath)
+	return newServerWithDB(rootDir, databaseURL)
 }
 
-func newServerWithDB(rootDir, databasePath string) (*Server, error) {
-	if err := os.MkdirAll(filepath.Dir(databasePath), 0750); err != nil {
-		return nil, fmt.Errorf("создать папку базы данных: %w", err)
+// newServerWithDB only connects to an already provisioned PostgreSQL database.
+// Schema creation and seed data are handled by cmd/dbmigrate before the web app starts.
+func newServerWithDB(rootDir, databaseURL string) (*Server, error) {
+	if strings.TrimSpace(databaseURL) == "" {
+		return nil, errors.New("пустой DATABASE_URL: Go-приложение не создаёт базу данных автоматически")
 	}
-	db, err := sql.Open("sqlite", databasePath)
+	db, err := sql.Open("postgres", databaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("открыть SQLite: %w", err)
+		return nil, fmt.Errorf("открыть соединение PostgreSQL: %w", err)
 	}
-	// A single connection keeps SQLite pragmas and writes predictable for this small site.
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	db.SetConnMaxLifetime(0)
-	if err := db.Ping(); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("подключиться к SQLite: %w", err)
+	db.SetMaxOpenConns(20)
+	db.SetMaxIdleConns(5)
+	db.SetConnMaxLifetime(30 * time.Minute)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("PostgreSQL недоступен: %w", err)
 	}
-	for _, statement := range []string{
-		`PRAGMA foreign_keys = ON`,
-		`PRAGMA journal_mode = WAL`,
-		`PRAGMA busy_timeout = 5000`,
-	} {
-		if _, err := db.Exec(statement); err != nil {
-			db.Close()
-			return nil, fmt.Errorf("настроить SQLite (%s): %w", statement, err)
-		}
+	var appliedMigrations int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version IN ($1, $2)`, "000001_schema", "000002_seed_public_content").Scan(&appliedMigrations); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("база не подготовлена миграциями: сначала выполните `go run ./cmd/dbmigrate`: %w", err)
 	}
-	if err := applyDatabaseSchema(db, databaseSchema); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("создать схему базы данных: %w", err)
-	}
-	if err := migrateLegacyCSV(rootDir, db); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("перенести старые CSV-данные в SQLite: %w", err)
+	if appliedMigrations != 2 {
+		_ = db.Close()
+		return nil, errors.New("не найдены обязательные миграции: сначала выполните `go run ./cmd/dbmigrate`; Go-приложение не создаёт схему самостоятельно")
 	}
 
 	pages := make(map[string]*template.Template)
@@ -184,153 +172,12 @@ func newServerWithDB(rootDir, databasePath string) (*Server, error) {
 			filepath.Join(rootDir, "web/templates", name+".html"),
 		)
 		if err != nil {
-			db.Close()
+			_ = db.Close()
 			return nil, fmt.Errorf("загрузить шаблон %s: %w", name, err)
 		}
 		pages[name] = page
 	}
 	return &Server{pages: pages, db: db, rootDir: rootDir}, nil
-}
-
-func (s *Server) databasePath() string {
-	if value := strings.TrimSpace(os.Getenv("DB_PATH")); value != "" {
-		return value
-	}
-	return filepath.Join(s.rootDir, "data", "odoris.db")
-}
-
-func applyDatabaseSchema(db *sql.DB, schema string) error {
-	for _, statement := range strings.Split(schema, ";") {
-		statement = strings.TrimSpace(statement)
-		if statement == "" {
-			continue
-		}
-		if _, err := db.Exec(statement); err != nil {
-			return fmt.Errorf("SQL: %s: %w", statement, err)
-		}
-	}
-	return nil
-}
-
-func migrateLegacyCSV(rootDir string, db *sql.DB) error {
-	dataDir := filepath.Join(rootDir, "data")
-	if err := importLegacySubscribers(filepath.Join(dataDir, "subscribers.csv"), db); err != nil {
-		return err
-	}
-	if err := importLegacyOrders(filepath.Join(dataDir, "orders.csv"), db); err != nil {
-		return err
-	}
-	return nil
-}
-
-func importLegacySubscribers(path string, db *sql.DB) error {
-	file, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	reader := csv.NewReader(file)
-	reader.FieldsPerRecord = -1
-	if _, err := reader.Read(); err != nil {
-		return err
-	} // header
-	for {
-		record, err := reader.Read()
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if len(record) < 1 {
-			continue
-		}
-		email := strings.TrimSpace(record[0])
-		parsed, parseErr := mail.ParseAddress(email)
-		if parseErr != nil || !strings.EqualFold(parsed.Address, email) {
-			continue
-		}
-		subscribedAt := time.Now().UTC().Format(time.RFC3339)
-		if len(record) > 1 && strings.TrimSpace(record[1]) != "" {
-			subscribedAt = strings.TrimSpace(record[1])
-		}
-		if _, err := db.Exec(`INSERT OR IGNORE INTO subscribers(email, subscribed_at, consent_source) VALUES(?, ?, 'legacy_csv')`, email, subscribedAt); err != nil {
-			return err
-		}
-	}
-}
-
-func importLegacyOrders(path string, db *sql.DB) error {
-	file, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	reader := csv.NewReader(file)
-	reader.FieldsPerRecord = -1
-	if _, err := reader.Read(); err != nil {
-		return err
-	} // header
-	for {
-		record, err := reader.Read()
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if len(record) < 9 {
-			continue
-		}
-		orderNumber := strings.TrimSpace(record[0])
-		if orderNumber == "" {
-			continue
-		}
-		total, parseErr := strconv.Atoi(strings.TrimSpace(record[8]))
-		if parseErr != nil || total < 0 {
-			continue
-		}
-		createdAt := strings.TrimSpace(record[1])
-		if createdAt == "" {
-			createdAt = time.Now().UTC().Format(time.RFC3339)
-		}
-		result, err := db.Exec(`INSERT OR IGNORE INTO orders(order_number, created_at, customer_name, phone, email, delivery_method, address, total_rub) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`, orderNumber, createdAt, record[2], record[3], record[4], record[5], record[6], total)
-		if err != nil {
-			return err
-		}
-		inserted, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if inserted == 0 {
-			continue
-		}
-		productNames := strings.Split(record[7], ", ")
-		for _, productName := range productNames {
-			productName = strings.TrimSpace(productName)
-			if productName == "" {
-				continue
-			}
-			var productID sql.NullString
-			_ = db.QueryRow(`SELECT id FROM products WHERE name = ? LIMIT 1`, productName).Scan(&productID)
-			if _, err := db.Exec(`INSERT INTO order_items(order_number, product_id, product_name, unit_price_rub, quantity) VALUES(?, ?, ?, 0, 1)`, orderNumber, nullableString(productID), productName); err != nil {
-				return err
-			}
-		}
-	}
-}
-
-func nullableString(value sql.NullString) any {
-	if !value.Valid {
-		return nil
-	}
-	return value.String
 }
 
 func (s *Server) routes() http.Handler {
@@ -341,15 +188,21 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /about", s.about)
 	mux.HandleFunc("GET /delivery", s.delivery)
 	mux.HandleFunc("GET /new", s.newArrivals)
-	mux.HandleFunc("GET /favorites", s.collectionPage("Избранное", "favorites"))
-	mux.HandleFunc("GET /cart", s.collectionPage("Корзина", "cart"))
+	mux.HandleFunc("GET /favorites", s.collectionPage("favorites"))
+	mux.HandleFunc("GET /cart", s.collectionPage("cart"))
 	mux.HandleFunc("GET /profile", s.profile)
 	mux.HandleFunc("GET /search", s.search)
 	mux.HandleFunc("POST /subscribe", s.subscribe)
 	mux.HandleFunc("POST /checkout", s.checkout)
 	mux.HandleFunc("GET /api/state", s.apiState)
 	mux.HandleFunc("POST /api/state", s.apiState)
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if err := s.db.PingContext(ctx); err != nil {
+			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
@@ -381,16 +234,17 @@ func findProjectRoot() (string, error) {
 }
 
 func (s *Server) products(ctx context.Context, mode, query string) ([]Product, error) {
-	sqlQuery := `SELECT id, name, brand, description, price_rub, tag, image_url, is_new FROM products WHERE is_active = 1`
+	currencySymbol := s.settingValue(ctx, "site.currency.symbol", "₽")
+	sqlQuery := `SELECT id, name, brand, description, price_rub, tag, image_url, is_new FROM products WHERE is_active = TRUE`
 	args := make([]any, 0, 1)
 	switch mode {
 	case "new":
-		sqlQuery += ` AND is_new = 1`
+		sqlQuery += ` AND is_new = TRUE`
 	case "search":
-		sqlQuery += ` AND lower(name || ' ' || brand || ' ' || description || ' ' || tag) LIKE ?`
+		sqlQuery += ` AND lower(concat(name, ' ', brand, ' ', description, ' ', tag)) LIKE $1`
 		args = append(args, "%"+strings.ToLower(query)+"%")
 	}
-	sqlQuery += ` ORDER BY rowid`
+	sqlQuery += ` ORDER BY sort_order, name`
 	rows, err := s.db.QueryContext(ctx, sqlQuery, args...)
 	if err != nil {
 		return nil, err
@@ -400,13 +254,13 @@ func (s *Server) products(ctx context.Context, mode, query string) ([]Product, e
 	for rows.Next() {
 		var product Product
 		var price int
-		var isNew int
+		var isNew bool
 		if err := rows.Scan(&product.ID, &product.Name, &product.Brand, &product.Description, &price, &product.Tag, &product.ImageURL, &isNew); err != nil {
 			return nil, err
 		}
 		product.PriceValue = price
-		product.Price = formatPrice(price) + " ₽"
-		product.IsNew = isNew == 1
+		product.Price = formatPrice(price) + " " + currencySymbol
+		product.IsNew = isNew
 		products = append(products, product)
 	}
 	return products, rows.Err()
@@ -422,7 +276,7 @@ func formatPrice(value int) string {
 
 func (s *Server) baseData(ctx context.Context, title string, isHome bool) (PageData, error) {
 	data := PageData{Title: title, Current: title, IsHome: isHome, Settings: make(map[string]string)}
-	rows, err := s.db.QueryContext(ctx, `SELECT title, url, item_key FROM navigation_items WHERE is_active = 1 ORDER BY sort_order`)
+	rows, err := s.db.QueryContext(ctx, `SELECT title, url, item_key FROM navigation_items WHERE is_active = TRUE ORDER BY sort_order`)
 	if err != nil {
 		return data, err
 	}
@@ -440,7 +294,7 @@ func (s *Server) baseData(ctx context.Context, title string, isHome bool) (PageD
 	}
 	rows.Close()
 
-	rows, err = s.db.QueryContext(ctx, `SELECT title, body, icon FROM advantages WHERE is_active = 1 ORDER BY sort_order`)
+	rows, err = s.db.QueryContext(ctx, `SELECT title, body, icon FROM advantages WHERE is_active = TRUE ORDER BY sort_order`)
 	if err != nil {
 		return data, err
 	}
@@ -478,14 +332,14 @@ func (s *Server) baseData(ctx context.Context, title string, isHome bool) (PageD
 	return data, nil
 }
 
-func (s *Server) pageContent(ctx context.Context, slug string) (string, []PagePoint, error) {
-	var description string
-	if err := s.db.QueryRowContext(ctx, `SELECT description FROM pages WHERE slug = ? AND is_active = 1`, slug).Scan(&description); err != nil {
-		return "", nil, err
+func (s *Server) pageContent(ctx context.Context, slug string) (string, string, []PagePoint, error) {
+	var title, description string
+	if err := s.db.QueryRowContext(ctx, `SELECT title, description FROM pages WHERE slug = $1 AND is_active = TRUE`, slug).Scan(&title, &description); err != nil {
+		return "", "", nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT sort_order, title, body FROM page_points WHERE page_slug = ? ORDER BY sort_order`, slug)
+	rows, err := s.db.QueryContext(ctx, `SELECT sort_order, title, body FROM page_points WHERE page_slug = $1 ORDER BY sort_order`, slug)
 	if err != nil {
-		return "", nil, err
+		return "", "", nil, err
 	}
 	defer rows.Close()
 	points := make([]PagePoint, 0)
@@ -493,16 +347,16 @@ func (s *Server) pageContent(ctx context.Context, slug string) (string, []PagePo
 		var order int
 		var point PagePoint
 		if err := rows.Scan(&order, &point.Title, &point.Text); err != nil {
-			return "", nil, err
+			return "", "", nil, err
 		}
 		point.Number = fmt.Sprintf("%02d", order)
 		points = append(points, point)
 	}
-	return description, points, rows.Err()
+	return title, description, points, rows.Err()
 }
 
 func (s *Server) reviews(ctx context.Context) ([]Review, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT author, city, body, stars FROM reviews WHERE is_active = 1 ORDER BY sort_order`)
+	rows, err := s.db.QueryContext(ctx, `SELECT author, city, body, stars FROM reviews WHERE is_active = TRUE ORDER BY sort_order`)
 	if err != nil {
 		return nil, err
 	}
@@ -520,7 +374,11 @@ func (s *Server) reviews(ctx context.Context) ([]Review, error) {
 }
 
 func (s *Server) home(w http.ResponseWriter, r *http.Request) {
-	data, err := s.baseData(r.Context(), "Главная", true)
+	data, err := s.baseData(r.Context(), "", true)
+	if err == nil {
+		data.Title = data.Settings["page.home.title"]
+		data.Current = data.Title
+	}
 	if err == nil {
 		data.Products, err = s.products(r.Context(), "all", "")
 	}
@@ -533,15 +391,19 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Query().Get("subscribed") {
 	case "1":
-		data.Message = "Спасибо! Вы подписались на новости Odoris."
+		data.Message = data.Settings["home.subscribe.success"]
 	case "error":
-		data.Message = "Проверьте адрес электронной почты и подтвердите согласие на рассылку."
+		data.Message = data.Settings["home.subscribe.error"]
 	}
 	s.render(w, "home", data)
 }
 
 func (s *Server) catalog(w http.ResponseWriter, r *http.Request) {
-	data, err := s.baseData(r.Context(), "Каталог", false)
+	data, err := s.baseData(r.Context(), "", false)
+	if err == nil {
+		data.Title = data.Settings["page.catalog.title"]
+		data.Current = data.Title
+	}
 	if err == nil {
 		data.Products, err = s.products(r.Context(), "all", "")
 	}
@@ -553,7 +415,11 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) newArrivals(w http.ResponseWriter, r *http.Request) {
-	data, err := s.baseData(r.Context(), "Новинки", false)
+	data, err := s.baseData(r.Context(), "", false)
+	if err == nil {
+		data.Title = data.Settings["page.new.title"]
+		data.Current = data.Title
+	}
 	if err == nil {
 		data.Products, err = s.products(r.Context(), "new", "")
 	}
@@ -565,17 +431,19 @@ func (s *Server) newArrivals(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) about(w http.ResponseWriter, r *http.Request) {
-	s.contentPage(w, r, "about", "О нас")
+	s.contentPage(w, r, "about")
 }
 
 func (s *Server) delivery(w http.ResponseWriter, r *http.Request) {
-	s.contentPage(w, r, "delivery", "Доставка")
+	s.contentPage(w, r, "delivery")
 }
 
-func (s *Server) contentPage(w http.ResponseWriter, r *http.Request, slug, title string) {
-	data, err := s.baseData(r.Context(), title, false)
+func (s *Server) contentPage(w http.ResponseWriter, r *http.Request, slug string) {
+	data, err := s.baseData(r.Context(), "", false)
 	if err == nil {
-		data.Description, data.PagePoints, err = s.pageContent(r.Context(), slug)
+		data.Title, data.Description, data.PagePoints, err = s.pageContent(r.Context(), slug)
+		data.Current = data.Title
+		data.PageType = slug
 	}
 	if err != nil {
 		s.internalError(w, "загрузить страницу "+slug, err)
@@ -584,10 +452,15 @@ func (s *Server) contentPage(w http.ResponseWriter, r *http.Request, slug, title
 	s.render(w, "content", data)
 }
 
-func (s *Server) collectionPage(title, collection string) http.HandlerFunc {
+func (s *Server) collectionPage(collection string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		data, err := s.baseData(r.Context(), title, false)
+		data, err := s.baseData(r.Context(), "", false)
 		if err == nil {
+			pageTitle := data.Settings["page.favorites.title"]
+			if collection == "cart" {
+				pageTitle = data.Settings["page.cart.title"]
+			}
+			data.Title, data.Current = pageTitle, pageTitle
 			data.Products, err = s.products(r.Context(), "all", "")
 		}
 		if err != nil {
@@ -595,24 +468,28 @@ func (s *Server) collectionPage(title, collection string) http.HandlerFunc {
 			return
 		}
 		data.Collection = collection
+		data.PageType = collection
 		settingKey := "page.favorites.description"
 		if collection == "cart" {
 			settingKey = "page.cart.description"
 		}
 		data.Description = data.Settings[settingKey]
 		if collection == "cart" && r.URL.Query().Get("order") == "success" {
-			data.Message = "Спасибо! Заявка №" + r.URL.Query().Get("number") + " записана. Мы свяжемся с вами для подтверждения деталей."
+			data.Message = fmt.Sprintf(data.Settings["message.order.success"], r.URL.Query().Get("number"))
 		}
 		s.render(w, "content", data)
 	}
 }
 
 func (s *Server) profile(w http.ResponseWriter, r *http.Request) {
-	data, err := s.baseData(r.Context(), "Личный кабинет", false)
+	data, err := s.baseData(r.Context(), "", false)
 	if err != nil {
 		s.internalError(w, "загрузить профиль", err)
 		return
 	}
+	data.Title = data.Settings["page.profile.title"]
+	data.Current = data.Title
+	data.PageType = "profile"
 	data.Description = data.Settings["page.profile.description"]
 	state, err := s.readBrowserState(w, r)
 	if err != nil {
@@ -626,7 +503,11 @@ func (s *Server) profile(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
-	data, err := s.baseData(r.Context(), "Поиск", false)
+	data, err := s.baseData(r.Context(), "", false)
+	if err == nil {
+		data.Title = data.Settings["page.search.title"]
+		data.Current = data.Title
+	}
 	if err == nil && query != "" {
 		data.Products, err = s.products(r.Context(), "search", query)
 	}
@@ -640,7 +521,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) subscribe(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "Метод не поддерживается", http.StatusMethodNotAllowed)
+		http.Error(w, s.settingValue(r.Context(), "message.error.method_not_allowed", "Метод не поддерживается"), http.StatusMethodNotAllowed)
 		return
 	}
 	if err := r.ParseForm(); err != nil || r.FormValue("consent") != "yes" {
@@ -653,7 +534,7 @@ func (s *Server) subscribe(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/?subscribe=error", http.StatusSeeOther)
 		return
 	}
-	_, err = s.db.ExecContext(r.Context(), `INSERT INTO subscribers(email, subscribed_at, consent_source) VALUES(?, ?, 'website') ON CONFLICT(email) DO UPDATE SET subscribed_at = excluded.subscribed_at`, email, time.Now().UTC().Format(time.RFC3339))
+	_, err = s.db.ExecContext(r.Context(), `INSERT INTO subscribers(email, subscribed_at, consent_source) VALUES($1, $2, 'website') ON CONFLICT (lower(email)) DO UPDATE SET subscribed_at = EXCLUDED.subscribed_at`, email, time.Now().UTC())
 	if err != nil {
 		s.internalError(w, "сохранить подписку", err)
 		return
@@ -663,7 +544,7 @@ func (s *Server) subscribe(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) checkout(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, "Не удалось прочитать данные заказа.", http.StatusBadRequest)
+		http.Error(w, s.settingValue(r.Context(), "message.error.checkout_read", "Не удалось прочитать данные заказа."), http.StatusBadRequest)
 		return
 	}
 	name := strings.TrimSpace(r.FormValue("name"))
@@ -673,10 +554,11 @@ func (s *Server) checkout(w http.ResponseWriter, r *http.Request) {
 	delivery := strings.TrimSpace(r.FormValue("delivery"))
 	parsedEmail, emailErr := mail.ParseAddress(email)
 	if name == "" || len(name) > 120 || !isValidPhone(phone) || emailErr != nil || !strings.EqualFold(parsedEmail.Address, email) || len(address) < 5 || len(address) > 500 || (delivery != "courier" && delivery != "pickup") {
-		http.Error(w, "Проверьте имя, телефон, электронную почту и адрес доставки.", http.StatusBadRequest)
+		http.Error(w, s.settingValue(r.Context(), "message.error.checkout_invalid", "Проверьте имя, телефон, электронную почту и адрес доставки."), http.StatusBadRequest)
 		return
 	}
 
+	currencySymbol := s.settingValue(r.Context(), "site.currency.symbol", "₽")
 	requestedIDs := strings.Split(r.FormValue("products"), ",")
 	if strings.TrimSpace(r.FormValue("products")) == "" {
 		sessionID, err := s.ensureSession(w, r)
@@ -699,28 +581,29 @@ func (s *Server) checkout(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		var product Product
-		var price, isNew int
-		err := s.db.QueryRowContext(r.Context(), `SELECT id, name, brand, description, price_rub, tag, image_url, is_new FROM products WHERE id = ? AND is_active = 1`, id).
+		var price int
+		var isNew bool
+		err := s.db.QueryRowContext(r.Context(), `SELECT id, name, brand, description, price_rub, tag, image_url, is_new FROM products WHERE id = $1 AND is_active = TRUE`, id).
 			Scan(&product.ID, &product.Name, &product.Brand, &product.Description, &price, &product.Tag, &product.ImageURL, &isNew)
 		if errors.Is(err, sql.ErrNoRows) {
-			http.Error(w, "В корзине обнаружен неизвестный товар. Обновите страницу и попробуйте снова.", http.StatusBadRequest)
+			http.Error(w, s.settingValue(r.Context(), "message.error.product_unavailable", "В корзине обнаружен неизвестный товар. Обновите страницу и попробуйте снова."), http.StatusBadRequest)
 			return
 		}
 		if err != nil {
 			s.internalError(w, "проверить товар в заказе", err)
 			return
 		}
-		product.PriceValue, product.Price, product.IsNew = price, formatPrice(price)+" ₽", isNew == 1
+		product.PriceValue, product.Price, product.IsNew = price, formatPrice(price)+" "+currencySymbol, isNew
 		requested[id] = true
 		selected = append(selected, product)
 	}
 	if len(selected) == 0 {
-		http.Error(w, "Корзина пуста. Добавьте хотя бы один аромат.", http.StatusBadRequest)
+		http.Error(w, s.settingValue(r.Context(), "message.error.cart_empty", "Корзина пуста. Добавьте хотя бы один аромат."), http.StatusBadRequest)
 		return
 	}
 
 	orderNumber := strconv.FormatInt(time.Now().UTC().UnixNano(), 10)
-	createdAt := time.Now().UTC().Format(time.RFC3339)
+	createdAt := time.Now().UTC()
 	total := 0
 	for _, product := range selected {
 		total += product.PriceValue
@@ -735,16 +618,16 @@ func (s *Server) checkout(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "начать сохранение заказа", err)
 		return
 	}
-	_, err = tx.ExecContext(r.Context(), `INSERT INTO orders(order_number, created_at, customer_name, phone, email, delivery_method, address, total_rub) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`, orderNumber, createdAt, name, phone, email, delivery, address, total)
+	_, err = tx.ExecContext(r.Context(), `INSERT INTO orders(order_number, created_at, customer_name, phone, email, delivery_method, address, total_rub) VALUES($1, $2, $3, $4, $5, $6, $7, $8)`, orderNumber, createdAt, name, phone, email, delivery, address, total)
 	if err == nil {
 		for _, product := range selected {
-			if _, err = tx.ExecContext(r.Context(), `INSERT INTO order_items(order_number, product_id, product_name, unit_price_rub, quantity) VALUES(?, ?, ?, ?, 1)`, orderNumber, product.ID, product.Name, product.PriceValue); err != nil {
+			if _, err = tx.ExecContext(r.Context(), `INSERT INTO order_items(order_number, product_id, product_name, unit_price_rub, quantity) VALUES($1, $2, $3, $4, 1)`, orderNumber, product.ID, product.Name, product.PriceValue); err != nil {
 				break
 			}
 		}
 	}
 	if err == nil {
-		_, err = tx.ExecContext(r.Context(), `DELETE FROM cart_items WHERE session_id = ?`, sessionID)
+		_, err = tx.ExecContext(r.Context(), `DELETE FROM cart_items WHERE session_id = $1`, sessionID)
 	}
 	if err != nil {
 		_ = tx.Rollback()
@@ -770,7 +653,7 @@ func isValidPhone(value string) bool {
 
 func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
-		http.Error(w, "Метод не поддерживается", http.StatusMethodNotAllowed)
+		http.Error(w, s.settingValue(r.Context(), "message.error.method_not_allowed", "Метод не поддерживается"), http.StatusMethodNotAllowed)
 		return
 	}
 	sessionID, err := s.ensureSession(w, r)
@@ -790,11 +673,11 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 	var state BrowserState
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err := decoder.Decode(&state); err != nil {
-		http.Error(w, "Некорректные данные.", http.StatusBadRequest)
+		http.Error(w, s.settingValue(r.Context(), "message.error.state_invalid", "Некорректные данные."), http.StatusBadRequest)
 		return
 	}
 	if len(state.Cart) > 100 || len(state.Favorites) > 100 {
-		http.Error(w, "Слишком много товаров в списке.", http.StatusBadRequest)
+		http.Error(w, s.settingValue(r.Context(), "message.error.state_too_many", "Слишком много товаров в списке."), http.StatusBadRequest)
 		return
 	}
 	state.Cart = uniqueStrings(state.Cart)
@@ -802,13 +685,13 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 	state.Profile.Name = strings.TrimSpace(state.Profile.Name)
 	state.Profile.Email = strings.TrimSpace(state.Profile.Email)
 	if len(state.Profile.Name) > 120 || len(state.Profile.Email) > 254 {
-		http.Error(w, "Слишком длинные контактные данные.", http.StatusBadRequest)
+		http.Error(w, s.settingValue(r.Context(), "message.error.profile_too_long", "Слишком длинные контактные данные."), http.StatusBadRequest)
 		return
 	}
 	if state.Profile.Email != "" {
 		parsed, err := mail.ParseAddress(state.Profile.Email)
 		if err != nil || !strings.EqualFold(parsed.Address, state.Profile.Email) {
-			http.Error(w, "Некорректный адрес электронной почты.", http.StatusBadRequest)
+			http.Error(w, s.settingValue(r.Context(), "message.error.email_invalid", "Некорректный адрес электронной почты."), http.StatusBadRequest)
 			return
 		}
 	}
@@ -836,9 +719,9 @@ func uniqueStrings(values []string) []string {
 func (s *Server) ensureSession(w http.ResponseWriter, r *http.Request) (string, error) {
 	if cookie, err := r.Cookie("odoris_session"); err == nil && len(cookie.Value) == 64 {
 		var exists int
-		err := s.db.QueryRowContext(r.Context(), `SELECT count(*) FROM browser_sessions WHERE session_id = ? AND expires_at > ?`, cookie.Value, time.Now().UTC().Format(time.RFC3339)).Scan(&exists)
+		err := s.db.QueryRowContext(r.Context(), `SELECT count(*) FROM browser_sessions WHERE session_id = $1 AND expires_at > $2`, cookie.Value, time.Now().UTC()).Scan(&exists)
 		if err == nil && exists == 1 {
-			_, _ = s.db.ExecContext(r.Context(), `UPDATE browser_sessions SET updated_at = ?, expires_at = ? WHERE session_id = ?`, time.Now().UTC().Format(time.RFC3339), time.Now().UTC().Add(30*24*time.Hour).Format(time.RFC3339), cookie.Value)
+			_, _ = s.db.ExecContext(r.Context(), `UPDATE browser_sessions SET updated_at = $1, expires_at = $2 WHERE session_id = $3`, time.Now().UTC(), time.Now().UTC().Add(30*24*time.Hour), cookie.Value)
 			return cookie.Value, nil
 		}
 	}
@@ -848,7 +731,7 @@ func (s *Server) ensureSession(w http.ResponseWriter, r *http.Request) (string, 
 	}
 	id := hex.EncodeToString(bytes)
 	now := time.Now().UTC()
-	_, err := s.db.ExecContext(r.Context(), `INSERT INTO browser_sessions(session_id, created_at, updated_at, expires_at) VALUES(?, ?, ?, ?)`, id, now.Format(time.RFC3339), now.Format(time.RFC3339), now.Add(30*24*time.Hour).Format(time.RFC3339))
+	_, err := s.db.ExecContext(r.Context(), `INSERT INTO browser_sessions(session_id, created_at, updated_at, expires_at) VALUES($1, $2, $3, $4)`, id, now, now, now.Add(30*24*time.Hour))
 	if err != nil {
 		return "", err
 	}
@@ -869,7 +752,7 @@ func (s *Server) readBrowserState(w http.ResponseWriter, r *http.Request) (Brows
 
 func (s *Server) readStateByID(ctx context.Context, sessionID string) (BrowserState, error) {
 	state := BrowserState{Cart: []string{}, Favorites: []string{}}
-	rows, err := s.db.QueryContext(ctx, `SELECT product_id FROM cart_items WHERE session_id = ? ORDER BY rowid`, sessionID)
+	rows, err := s.db.QueryContext(ctx, `SELECT product_id FROM cart_items WHERE session_id = $1 ORDER BY created_at, product_id`, sessionID)
 	if err != nil {
 		return state, err
 	}
@@ -886,7 +769,7 @@ func (s *Server) readStateByID(ctx context.Context, sessionID string) (BrowserSt
 		return state, err
 	}
 	rows.Close()
-	rows, err = s.db.QueryContext(ctx, `SELECT product_id FROM favorite_items WHERE session_id = ? ORDER BY created_at`, sessionID)
+	rows, err = s.db.QueryContext(ctx, `SELECT product_id FROM favorite_items WHERE session_id = $1 ORDER BY created_at, product_id`, sessionID)
 	if err != nil {
 		return state, err
 	}
@@ -903,7 +786,7 @@ func (s *Server) readStateByID(ctx context.Context, sessionID string) (BrowserSt
 		return state, err
 	}
 	rows.Close()
-	_ = s.db.QueryRowContext(ctx, `SELECT display_name, email FROM profiles WHERE session_id = ?`, sessionID).Scan(&state.Profile.Name, &state.Profile.Email)
+	_ = s.db.QueryRowContext(ctx, `SELECT display_name, email FROM profiles WHERE session_id = $1`, sessionID).Scan(&state.Profile.Name, &state.Profile.Email)
 	return state, nil
 }
 
@@ -913,40 +796,40 @@ func (s *Server) writeState(ctx context.Context, sessionID string, state Browser
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM cart_items WHERE session_id = ?`, sessionID); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM cart_items WHERE session_id = $1`, sessionID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM favorite_items WHERE session_id = ?`, sessionID); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM favorite_items WHERE session_id = $1`, sessionID); err != nil {
 		return err
 	}
 	for _, id := range state.Cart {
 		var exists int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM products WHERE id = ? AND is_active = 1`, id).Scan(&exists); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM products WHERE id = $1 AND is_active = TRUE`, id).Scan(&exists); err != nil {
 			return err
 		}
 		if exists == 1 {
-			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO cart_items(session_id, product_id, quantity) VALUES(?, ?, 1)`, sessionID, id); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO cart_items(session_id, product_id, quantity) VALUES($1, $2, 1) ON CONFLICT DO NOTHING`, sessionID, id); err != nil {
 				return err
 			}
 		}
 	}
 	for _, id := range state.Favorites {
 		var exists int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM products WHERE id = ? AND is_active = 1`, id).Scan(&exists); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM products WHERE id = $1 AND is_active = TRUE`, id).Scan(&exists); err != nil {
 			return err
 		}
 		if exists == 1 {
-			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO favorite_items(session_id, product_id, created_at) VALUES(?, ?, ?)`, sessionID, id, time.Now().UTC().Format(time.RFC3339)); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO favorite_items(session_id, product_id, created_at) VALUES($1, $2, $3) ON CONFLICT DO NOTHING`, sessionID, id, time.Now().UTC()); err != nil {
 				return err
 			}
 		}
 	}
 	if state.Profile.Name == "" && state.Profile.Email == "" {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM profiles WHERE session_id = ?`, sessionID); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM profiles WHERE session_id = $1`, sessionID); err != nil {
 			return err
 		}
 	} else {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO profiles(session_id, display_name, email, updated_at) VALUES(?, ?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET display_name = excluded.display_name, email = excluded.email, updated_at = excluded.updated_at`, sessionID, state.Profile.Name, state.Profile.Email, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO profiles(session_id, display_name, email, updated_at) VALUES($1, $2, $3, $4) ON CONFLICT (session_id) DO UPDATE SET display_name = EXCLUDED.display_name, email = EXCLUDED.email, updated_at = EXCLUDED.updated_at`, sessionID, state.Profile.Name, state.Profile.Email, time.Now().UTC()); err != nil {
 			return err
 		}
 	}
@@ -960,9 +843,23 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 
+func (s *Server) settingValue(ctx context.Context, key, fallback string) string {
+	var value string
+	if err := s.db.QueryRowContext(ctx, `SELECT setting_value FROM site_settings WHERE setting_key = $1`, key).Scan(&value); err != nil || value == "" {
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			log.Printf("не удалось загрузить настройку %s: %v", key, err)
+		}
+		return fallback
+	}
+	return value
+}
+
 func (s *Server) internalError(w http.ResponseWriter, action string, err error) {
 	log.Printf("не удалось %s: %v", action, err)
-	http.Error(w, "Внутренняя ошибка сервера", http.StatusInternalServerError)
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	message := s.settingValue(ctx, "message.error.internal", "Внутренняя ошибка сервера")
+	http.Error(w, message, http.StatusInternalServerError)
 }
 
 func (s *Server) render(w http.ResponseWriter, page string, data PageData) {

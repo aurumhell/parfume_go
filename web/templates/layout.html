@@ -5,50 +5,69 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="theme-color" content="#172f26">
-    <meta name="description" content="Odoris — пространство оригинальной парфюмерии, нишевых и культовых ароматов.">
-    <link rel="icon" type="image/svg+xml" href="https://raw.githubusercontent.com/aurumhell/Odoris/main/assets/favicon/favicon.svg">
-    <title>{{.Title}} — Odoris</title>
-    <link rel="stylesheet" href="/static/main.css?v=4">
-    <script src="/static/main.js?v=4" defer></script>
+    <meta name="description" content="{{index .Settings "site.meta.description"}}">
+    <link rel="icon" type="image/svg+xml" href="{{index .Settings "site.favicon"}}">
+    <title>{{.Title}} — {{index .Settings "site.name"}}</title>
+    <link rel="stylesheet" href="/static/main.css?v=5">
+    <script src="/static/main.js?v=5" defer></script>
 </head>
-<body>
+<body
+    data-menu-open-label="{{index .Settings "js.menu.open"}}"
+    data-menu-close-label="{{index .Settings "js.menu.close"}}"
+    data-toast-favorite-add="{{index .Settings "js.toast.favorite.add"}}"
+    data-toast-favorite-remove="{{index .Settings "js.toast.favorite.remove"}}"
+    data-toast-cart-add="{{index .Settings "js.toast.cart.add"}}"
+    data-toast-cart-remove="{{index .Settings "js.toast.cart.remove"}}"
+    data-toast-saved="{{index .Settings "js.toast.saved"}}"
+    data-toast-error-save="{{index .Settings "js.toast.error.save"}}"
+    data-toast-error-load="{{index .Settings "js.toast.error.load"}}"
+    data-product-favorite-add="{{index .Settings "page.products.favorite.add"}}"
+    data-product-favorite-remove="{{index .Settings "page.products.favorite.remove"}}"
+    data-product-cart-add="{{index .Settings "page.products.cart.add"}}"
+    data-product-cart-remove="{{index .Settings "page.products.cart.remove"}}"
+    data-product-cart-added="{{index .Settings "page.products.cart.added"}}"
+    data-collection-remove-favorite="{{index .Settings "js.collection.remove_favorite"}}"
+    data-collection-item-one="{{index .Settings "js.collection.item.one"}}"
+    data-collection-item-few="{{index .Settings "js.collection.item.few"}}"
+    data-collection-item-many="{{index .Settings "js.collection.item.many"}}"
+    data-currency-symbol="{{index .Settings "site.currency.symbol"}}">
 <div class="topline"><span>{{index .Settings "layout.topline.left"}}</span><span>{{index .Settings "layout.topline.right"}}</span></div>
 <header class="site-header">
-    <a class="logo" href="/" aria-label="Odoris — главная"><span>ODORIS</span><small>PARFUMERIE</small></a>
-    <nav class="primary-links" aria-label="Разделы сайта">
+    <a class="logo" href="/" aria-label="{{index .Settings "layout.brand"}} — {{index .Settings "layout.menu.home"}}"><span>{{index .Settings "site.name"}}</span><small>{{index .Settings "site.logo.subtitle"}}</small></a>
+    <nav class="primary-links" aria-label="{{index .Settings "layout.nav.label"}}">
         {{range .Navigation}}<a href="{{.URL}}">{{.Title}}</a>{{end}}
     </nav>
     <form class="search-form" action="/search" method="get" role="search">
-        <label class="visually-hidden" for="site-search">Поиск по каталогу</label>
-        <input id="site-search" type="search" name="q" placeholder="Аромат или бренд" value="{{.Query}}">
-        <button type="submit" aria-label="Найти"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.7"></circle><path d="m16 16 5 5"></path></svg></button>
+        <label class="visually-hidden" for="site-search">{{index .Settings "layout.search.label"}}</label>
+        <input id="site-search" type="search" name="q" placeholder="{{index .Settings "layout.search.placeholder"}}" value="{{.Query}}">
+        <button type="submit" aria-label="{{index .Settings "layout.search.submit"}}"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.7"></circle><path d="m16 16 5 5"></path></svg></button>
     </form>
-    <nav class="header-actions" aria-label="Личный раздел">
-        <a class="icon-link" href="/favorites" aria-label="Избранное" title="Избранное"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.8-7.5 1.1-1.1a5.5 5.5 0 0 0-.1-7.8Z"/></svg><span class="count-badge" data-favorites-count>0</span></a>
-        <a class="icon-link" href="/cart" aria-label="Корзина" title="Корзина"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h18l-1.5 13h-15L3 7Z"/><path d="M8 7a4 4 0 0 1 8 0" class="icon-cutout"/></svg><span class="count-badge" data-cart-count>0</span></a>
-        <a class="icon-link profile-link" href="/profile" aria-label="Личный кабинет" title="Личный кабинет"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c.8-4.1 3.5-6.2 8-6.2s7.2 2.1 8 6.2"/></svg></a>
+    <nav class="header-actions" aria-label="{{index .Settings "layout.account.label"}}">
+        <a class="icon-link" href="/favorites" aria-label="{{index .Settings "layout.favorites.label"}}" title="{{index .Settings "layout.favorites.label"}}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.8-7.5 1.1-1.1a5.5 5.5 0 0 0-.1-7.8Z"/></svg><span class="count-badge" data-favorites-count>0</span></a>
+        <a class="icon-link" href="/cart" aria-label="{{index .Settings "layout.cart.label"}}" title="{{index .Settings "layout.cart.label"}}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h18l-1.5 13h-15L3 7Z"/><path d="M8 7a4 4 0 0 1 8 0" class="icon-cutout"/></svg><span class="count-badge" data-cart-count>0</span></a>
+        <a class="icon-link profile-link" href="/profile" aria-label="{{index .Settings "layout.profile.label"}}" title="{{index .Settings "layout.profile.label"}}"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c.8-4.1 3.5-6.2 8-6.2s7.2 2.1 8 6.2"/></svg></a>
     </nav>
-    <button class="menu-toggle" type="button" aria-label="Открыть меню" aria-expanded="false" aria-controls="site-menu"><span></span><span></span><span></span></button>
+    <button class="menu-toggle" type="button" aria-label="{{index .Settings "js.menu.open"}}" aria-expanded="false" aria-controls="site-menu"><span></span><span></span><span></span></button>
 </header>
 <div class="menu-backdrop" data-menu-close></div>
 <aside class="site-menu" id="site-menu" aria-hidden="true" inert>
-    <div class="site-menu__heading"><div><small>{{index .Settings "layout.menu.title"}}</small><span>{{.Current}}</span></div><button class="menu-close" type="button" aria-label="Закрыть меню" data-menu-close><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 5 14 14M19 5 5 19"/></svg></button></div>
-    <nav aria-label="Главная навигация"><ul class="menu-list">
-        <li><a href="/">Главная <span>01</span></a></li>
+    <div class="site-menu__heading"><div><small>{{index .Settings "layout.menu.title"}}</small><span>{{.Current}}</span></div><button class="menu-close" type="button" aria-label="{{index .Settings "js.menu.close"}}" data-menu-close><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 5 14 14M19 5 5 19"/></svg></button></div>
+    <nav aria-label="{{index .Settings "layout.nav.label"}}"><ul class="menu-list">
+        <li><a href="/">{{index .Settings "layout.menu.home"}} <span>01</span></a></li>
         {{range .Navigation}}<li><a href="{{.URL}}"{{if eq $.Current .Title}} aria-current="page"{{end}}>{{.Title}} <span>{{.Key}}</span></a></li>{{end}}
-        <li><a href="/favorites">Избранное <span>♡</span></a></li><li><a href="/cart">Корзина <span>↗</span></a></li><li><a href="/profile">Личный кабинет <span>↗</span></a></li>
+        <li><a href="/favorites">{{index .Settings "layout.menu.favorites"}} <span>♡</span></a></li><li><a href="/cart">{{index .Settings "layout.menu.cart"}} <span>↗</span></a></li><li><a href="/profile">{{index .Settings "layout.menu.profile"}} <span>↗</span></a></li>
     </ul></nav>
     <p class="menu-note">{{index .Settings "page.menu.note"}}</p>
 </aside>
 <main>{{template "content" .}}</main>
 <footer class="site-footer">
     <div class="footer-main">
-        <div class="footer-brand"><a class="footer-logo" href="/">ODORIS</a><p>{{index .Settings "layout.footer.tagline"}}</p></div>
+        <div class="footer-brand"><a class="footer-logo" href="/">{{index .Settings "site.name"}}</a><p>{{index .Settings "layout.footer.tagline"}}</p></div>
         <div class="footer-column"><span>{{index .Settings "layout.footer.explore"}}</span>{{range .Navigation}}<a href="{{.URL}}">{{.Title}}</a>{{end}}</div>
-        <div class="footer-column"><span>{{index .Settings "layout.footer.help"}}</span><a href="/delivery">Доставка и оплата</a><a href="/favorites">Избранное</a><a href="/cart">Корзина</a></div>
+        <div class="footer-column"><span>{{index .Settings "layout.footer.help"}}</span><a href="/delivery">{{index .Settings "layout.footer.delivery"}}</a><a href="/favorites">{{index .Settings "layout.menu.favorites"}}</a><a href="/cart">{{index .Settings "layout.menu.cart"}}</a></div>
         <div class="footer-contact"><span>{{index .Settings "layout.footer.contact_title"}}</span><p>{{index .Settings "layout.footer.contact_text"}}</p><a href="mailto:{{index .Settings "layout.footer.email"}}">{{index .Settings "layout.footer.email"}}</a></div>
     </div>
-    <div class="footer-bottom"><small>© {{nowYear}} Odoris. {{index .Settings "layout.footer.copyright"}}</small><small>PARFUMERIE · MADE FOR YOUR STORY</small></div>
+    <div class="footer-bottom"><small>© {{nowYear}} {{index .Settings "site.name"}}. {{index .Settings "layout.footer.copyright"}}</small><small>{{index .Settings "site.logo.subtitle"}} · {{index .Settings "layout.footer.signature"}}</small></div>
 </footer>
 <div class="site-toast" id="site-toast" role="status" aria-live="polite"></div>
 </body>

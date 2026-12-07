@@ -1,5 +1,6 @@
 {{define "content"}}
 <section class="hero">
+    <img class="hero__background" src="{{index .Settings "home.hero.image"}}" alt="" aria-hidden="true">
     <div class="hero__inner">
         <p class="eyebrow">{{index .Settings "home.hero.eyebrow"}}</p>
         <h1>{{index .Settings "home.hero.title_first"}}<br><em>{{index .Settings "home.hero.title_second"}}</em></h1>
@@ -7,7 +8,7 @@
         <div class="hero__actions"><a class="hero__button" href="/catalog">{{index .Settings "home.hero.button"}} <span>↗</span></a><a class="hero__text-link" href="/about">{{index .Settings "home.hero.secondary"}}</a></div>
         <div class="hero__signature"><span>01 / {{printf "%02d" (len .Products)}}</span><i></i><span>{{index .Settings "home.hero.signature"}}</span></div>
     </div>
-    <div class="hero__seal" aria-hidden="true"><span>O</span><small>EAU<br>DE<br>PARFUM</small></div>
+    <div class="hero__seal" aria-hidden="true"><span>O</span><small>{{index .Settings "home.hero.seal"}}</small></div>
 </section>
 
 <section class="catalog-preview" aria-labelledby="preview-title">
@@ -20,11 +21,11 @@
 
 <section class="manifesto">
     <div class="manifesto__content"><p class="eyebrow">{{index .Settings "home.manifesto.eyebrow"}}</p><h2>{{index .Settings "home.manifesto.title_first"}}<br><em>{{index .Settings "home.manifesto.title_second"}}</em></h2><p>{{index .Settings "home.manifesto.description"}}</p><a href="/about">{{index .Settings "home.manifesto.link"}} <span>↗</span></a></div>
-    <div class="manifesto__visual" role="img" aria-label="Парфюмерная композиция в цветочном оформлении"></div>
+    <div class="manifesto__visual"><img src="{{index .Settings "home.manifesto.image"}}" alt="{{index .Settings "home.manifesto.image_alt"}}" loading="lazy"></div>
 </section>
 
 <section class="advantages" aria-labelledby="advantages-title">
-    <div class="section-heading"><p class="eyebrow">OUR PROMISE</p><h2 id="advantages-title">{{index .Settings "home.advantages.title"}}</h2><p>{{index .Settings "home.advantages.description"}}</p></div>
+    <div class="section-heading"><p class="eyebrow">{{index .Settings "home.advantages.eyebrow"}}</p><h2 id="advantages-title">{{index .Settings "home.advantages.title"}}</h2><p>{{index .Settings "home.advantages.description"}}</p></div>
     <div class="advantages-grid">
         {{range .Advantages}}
         <article class="advantage-card"><span class="advantage-number">{{.Icon}}</span><h3>{{.Title}}</h3><p>{{.Text}}</p></article>
@@ -33,10 +34,10 @@
 </section>
 
 <section class="reviews" aria-labelledby="reviews-title">
-    <div class="section-heading"><p class="eyebrow">KIND WORDS</p><h2 id="reviews-title">{{index .Settings "home.reviews.title"}}</h2><p>{{index .Settings "home.reviews.description"}}</p></div>
+    <div class="section-heading"><p class="eyebrow">{{index .Settings "home.reviews.eyebrow"}}</p><h2 id="reviews-title">{{index .Settings "home.reviews.title"}}</h2><p>{{index .Settings "home.reviews.description"}}</p></div>
     <div class="reviews-grid">
         {{range .Reviews}}
-        <article class="review-card"><div class="review-stars" aria-label="{{.Stars}} из 5 звёзд">{{.StarsText}}</div><p>«{{.Body}}»</p><span>{{.Author}} <i>· {{.City}}</i></span></article>
+        <article class="review-card"><div class="review-stars" aria-label="{{.Stars}} {{index $.Settings "home.reviews.stars_suffix"}}">{{.StarsText}}</div><p>«{{.Body}}»</p><span>{{.Author}} <i>· {{.City}}</i></span></article>
         {{end}}
     </div>
     <p class="reviews-note">{{index .Settings "home.reviews.note"}}</p>
@@ -49,7 +50,7 @@
     <p>{{index .Settings "home.subscribe.description"}}</p>
     {{if .Message}}<p class="form-message" role="status">{{.Message}}</p>{{end}}
     <form action="/subscribe" method="post" class="subscribe-form">
-        <label class="visually-hidden" for="subscribe-email">Электронная почта</label>
+        <label class="visually-hidden" for="subscribe-email">{{index .Settings "home.subscribe.label"}}</label>
         <div class="subscribe-form__field"><input id="subscribe-email" type="email" name="email" placeholder="{{index .Settings "home.subscribe.placeholder"}}" autocomplete="email" required><button type="submit">{{index .Settings "home.subscribe.button"}} <span>↗</span></button></div>
         <label class="consent-label"><input type="checkbox" name="consent" value="yes" required><span>{{index .Settings "home.subscribe.consent"}}</span></label>
     </form>

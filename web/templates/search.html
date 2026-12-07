@@ -1,4 +1,4 @@
 {{define "content"}}
-<section class="page-intro page-intro--compact"><p class="eyebrow">ODORIS · SEARCH</p><h1>Результаты <em>поиска</em></h1>{{if .Query}}<p>По запросу «{{.Query}}»</p>{{else}}<p>Введите название аромата или бренда в строку поиска.</p>{{end}}</section>
+<section class="page-intro page-intro--compact"><p class="eyebrow">{{index .Settings "page.search.eyebrow"}}</p><h1>{{index .Settings "page.search.title_first"}} <em>{{index .Settings "page.search.title_second"}}</em></h1>{{if .Query}}<p>{{index .Settings "page.search.query_prefix"}} «{{.Query}}»</p>{{else}}<p>{{index .Settings "page.search.empty_prompt"}}</p>{{end}}</section>
 <section class="listing-section">{{template "product-cards" .}}</section>
 {{end}}

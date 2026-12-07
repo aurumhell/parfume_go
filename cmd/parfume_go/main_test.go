@@ -1,26 +1,91 @@
 package main
 
 import (
+	"html/template"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newTestServer(t *testing.T) *Server {
 	t.Helper()
+	databaseURL := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if databaseURL == "" {
+		t.Skip("set TEST_DATABASE_URL to a dedicated PostgreSQL database with db/migrations applied")
+	}
 	root, err := findProjectRoot()
 	if err != nil {
 		t.Fatalf("findProjectRoot() error = %v", err)
 	}
-	server, err := newServerWithDB(root, filepath.Join(t.TempDir(), "odoris-test.db"))
+	server, err := newServerWithDB(root, databaseURL)
 	if err != nil {
 		t.Fatalf("newServerWithDB() error = %v", err)
 	}
 	t.Cleanup(func() { _ = server.db.Close() })
 	return server
+}
+
+func TestPageTemplatesParse(t *testing.T) {
+	root, err := findProjectRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"home", "catalog", "content", "new", "search"} {
+		_, err := template.New("site").Funcs(template.FuncMap{
+			"nowYear": func() int { return time.Now().Year() },
+		}).ParseFiles(
+			filepath.Join(root, "web/templates/layout.html"),
+			filepath.Join(root, "web/templates/products.html"),
+			filepath.Join(root, "web/templates", name+".html"),
+		)
+		if err != nil {
+			t.Errorf("parse %s templates: %v", name, err)
+		}
+	}
+}
+
+func TestEveryTemplateSettingHasSeedValue(t *testing.T) {
+	root, err := findProjectRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed, err := os.ReadFile(filepath.Join(root, "db/migrations/000002_seed_public_content.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	settingPattern := regexp.MustCompile(`\.Settings\s+"([^"]+)"`)
+	files, err := filepath.Glob(filepath.Join(root, "web/templates", "*.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		source, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, match := range settingPattern.FindAllSubmatch(source, -1) {
+			key := string(match[1])
+			insert := []byte("VALUES ('" + key + "',")
+			if !strings.Contains(string(seed), string(insert)) {
+				t.Errorf("template setting %q has no initial value in seed migration", key)
+			}
+		}
+	}
+}
+
+func TestGoRequiresPreconfiguredPostgres(t *testing.T) {
+	root, err := findProjectRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newServerWithDB(root, ""); err == nil {
+		t.Fatal("newServerWithDB accepted an empty DATABASE_URL")
+	}
 }
 
 func TestHomeRendersDatabaseContent(t *testing.T) {
@@ -92,7 +157,7 @@ func TestSubscribeRequiresConsentAndStoresEmail(t *testing.T) {
 		t.Fatalf("status for invalid email = %d, want 303", invalid.Code)
 	}
 
-	acceptedBody := url.Values{"email": {"hello@example.com"}, "consent": {"yes"}}
+	acceptedBody := url.Values{"email": {"test-" + strings.ReplaceAll(t.Name(), "/", "-") + "@example.com"}, "consent": {"yes"}}
 	acceptedRequest := httptest.NewRequest("POST", "/subscribe", strings.NewReader(acceptedBody.Encode()))
 	acceptedRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	accepted := httptest.NewRecorder()
@@ -101,7 +166,7 @@ func TestSubscribeRequiresConsentAndStoresEmail(t *testing.T) {
 		t.Fatalf("status with consent = %d, want 303; body=%s", accepted.Code, accepted.Body.String())
 	}
 	var count int
-	if err := server.db.QueryRow(`SELECT count(*) FROM subscribers WHERE email = ?`, "hello@example.com").Scan(&count); err != nil {
+	if err := server.db.QueryRow(`SELECT count(*) FROM subscribers WHERE email = $1`, acceptedBody.Get("email")).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
 	if count != 1 {
@@ -109,10 +174,33 @@ func TestSubscribeRequiresConsentAndStoresEmail(t *testing.T) {
 	}
 }
 
+func TestSubscribeIsCaseInsensitive(t *testing.T) {
+	server := newTestServer(t)
+	base := "case-insensitive-" + strings.ReplaceAll(t.Name(), "/", "-") + "@example.com"
+	for _, email := range []string{base, strings.ToUpper(base)} {
+		body := url.Values{"email": {email}, "consent": {"yes"}}
+		request := httptest.NewRequest("POST", "/subscribe", strings.NewReader(body.Encode()))
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		recorder := httptest.NewRecorder()
+		server.subscribe(recorder, request)
+		if recorder.Code != 303 {
+			t.Fatalf("subscribe status for %q = %d, want 303; body=%s", email, recorder.Code, recorder.Body.String())
+		}
+	}
+	var count int
+	if err := server.db.QueryRow(`SELECT count(*) FROM subscribers WHERE lower(email) = lower($1)`, base).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("case-insensitive subscriber count = %d, want 1", count)
+	}
+}
+
 func TestCheckoutStoresOrderInDatabase(t *testing.T) {
 	server := newTestServer(t)
 	body := url.Values{
-		"name": {"Test Customer"}, "phone": {"+7 900 123-45-67"}, "email": {"test@example.com"},
+		"name": {"Test Customer"}, "phone": {"+7 900 123-45-67"},
+		"email":    {"test-" + strings.ReplaceAll(t.Name(), "/", "-") + "@example.com"},
 		"delivery": {"courier"}, "address": {"Moscow, Main Street 1"}, "products": {"flora-mystique,the-blanc"},
 	}
 	request := httptest.NewRequest("POST", "/checkout", strings.NewReader(body.Encode()))
@@ -128,10 +216,10 @@ func TestCheckoutStoresOrderInDatabase(t *testing.T) {
 	}
 	orderNumber := strings.TrimPrefix(location, "/cart?order=success&number=")
 	var total, itemCount int
-	if err := server.db.QueryRow(`SELECT total_rub FROM orders WHERE order_number = ?`, orderNumber).Scan(&total); err != nil {
+	if err := server.db.QueryRow(`SELECT total_rub FROM orders WHERE order_number = $1`, orderNumber).Scan(&total); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.db.QueryRow(`SELECT count(*) FROM order_items WHERE order_number = ?`, orderNumber).Scan(&itemCount); err != nil {
+	if err := server.db.QueryRow(`SELECT count(*) FROM order_items WHERE order_number = $1`, orderNumber).Scan(&itemCount); err != nil {
 		t.Fatal(err)
 	}
 	if total != 17100 {
@@ -160,13 +248,13 @@ func TestBrowserStateIsStoredInDatabase(t *testing.T) {
 		t.Fatalf("POST state status = %d; body=%s", posted.Code, posted.Body.String())
 	}
 	var cartCount, favoriteCount, profileCount int
-	if err := server.db.QueryRow(`SELECT count(*) FROM cart_items WHERE product_id = 'flora-mystique'`).Scan(&cartCount); err != nil {
+	if err := server.db.QueryRow(`SELECT count(*) FROM cart_items WHERE product_id = 'flora-mystique' AND session_id = $1`, cookie.Value).Scan(&cartCount); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.db.QueryRow(`SELECT count(*) FROM favorite_items WHERE product_id = 'the-blanc'`).Scan(&favoriteCount); err != nil {
+	if err := server.db.QueryRow(`SELECT count(*) FROM favorite_items WHERE product_id = 'the-blanc' AND session_id = $1`, cookie.Value).Scan(&favoriteCount); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.db.QueryRow(`SELECT count(*) FROM profiles WHERE display_name = 'Test User'`).Scan(&profileCount); err != nil {
+	if err := server.db.QueryRow(`SELECT count(*) FROM profiles WHERE display_name = 'Test User' AND session_id = $1`, cookie.Value).Scan(&profileCount); err != nil {
 		t.Fatal(err)
 	}
 	if cartCount != 1 || favoriteCount != 1 || profileCount != 1 {
@@ -185,21 +273,5 @@ func TestStaticFilesAreServed(t *testing.T) {
 		if recorder.Body.Len() == 0 {
 			t.Errorf("static file %s is empty", path)
 		}
-	}
-}
-
-func TestDatabaseFileCreated(t *testing.T) {
-	root, err := findProjectRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "subdir", "odoris.db")
-	server, err := newServerWithDB(root, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer server.db.Close()
-	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("database file was not created: %v", err)
 	}
 }

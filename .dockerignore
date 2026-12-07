@@ -1,0 +1,14 @@
+.git
+.idea
+.vscode
+.env
+.env.*
+node_modules
+vendor
+data
+backups
+*.db
+*.db-shm
+*.db-wal
+*.test
+*.out
